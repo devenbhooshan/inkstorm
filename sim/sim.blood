@@ -1,0 +1,96 @@
+/// Ink Storm: a flow simulation for millions of ink particles, stirred by the cursor.
+/// Particles live in four f32 arrays owned by the browser (wasm linear memory);
+/// `ink_step` advances every particle one frame. Zero imports, zero allocation.
+namespace inkstorm
+
+/// sin(2*pi*u) for u in cycles, parabolic approximation (max error ~5.6%, looks organic).
+@inline
+pub fn psin(u: f32) -> f32 {
+    let a = u - (u + 0.5).floor()
+    a * (8.0 - 16.0 * a.abs())
+}
+
+/// One frame for particles [0, n). Domain is [0, aspect) x [0, 1), wrapping at the edges.
+///
+/// The ink is inertial: each particle is dragged toward a drifting field of swirling cells
+/// (two octaves of a cellular stream function). Heavy particles get flung out of the swirls
+/// and pile up along their edges, which is what draws the veins. The cursor adds a vortex,
+/// drags ink along with its motion, and gathers (blast < 0) or bursts (blast > 0).
+@export("ink_step")
+pub fn ink_step(
+    mut px: [f32], mut py: [f32], mut vx: [f32], mut vy: [f32],
+    t: f32, dt: f32, aspect: f32,
+    mx: f32, my: f32, mvx: f32, mvy: f32, blast: f32,
+) -> u32 {
+    let n = px.len()
+    let drag: f32 = 2.4
+    let a1: f32 = 0.34
+    let a2: f32 = 0.13
+    let p1x = t * 0.031
+    let p1y = t * -0.023
+    let p2x = t * -0.047
+    let p2y = t * 0.039
+    for i in 0..n {
+        let x = px[i]
+        let y = py[i]
+        // big cells, on coordinates bent by a slow wave so they never line up into a grid
+        let bx = 0.32 * psin(y * 0.61 + x * 0.23 + t * 0.017)
+        let by = 0.32 * psin(x * 0.53 - y * 0.31 - t * 0.013)
+        let u1 = (x + bx) * 1.15 + p1x
+        let w1 = (y + by) * 1.15 + p1y
+        let sx1 = psin(u1)
+        let cx1 = psin(u1 + 0.25)
+        let sy1 = psin(w1)
+        let cy1 = psin(w1 + 0.25)
+        // small cells, sheared so the pattern never looks like a grid
+        let u2 = (x + y * 0.37) * 2.9 + p2x
+        let w2 = (y - x * 0.29) * 2.9 + p2y
+        let sx2 = psin(u2)
+        let cx2 = psin(u2 + 0.25)
+        let sy2 = psin(w2)
+        let cy2 = psin(w2 + 0.25)
+        let ux = a1 * sx1 * cy1 + a2 * sx2 * cy2
+        let uy = 0.0 - a1 * cx1 * sy1 - a2 * cx2 * sy2
+        // cursor
+        let dx = x - mx
+        let dy = y - my
+        let w = 1.0 / (1.0 + (dx * dx + dy * dy) * 70.0)
+        let ax = (ux - vx[i]) * drag + (mvx * 4.0 - dy * 6.0 + dx * blast) * w
+        let ay = (uy - vy[i]) * drag + (mvy * 4.0 + dx * 6.0 + dy * blast) * w
+        let nvx = vx[i] + ax * dt
+        let nvy = vy[i] + ay * dt
+        let nx = x + nvx * dt
+        let ny = y + nvy * dt
+        px[i] = nx - (nx / aspect).floor() * aspect
+        py[i] = ny - ny.floor()
+        vx[i] = nvx
+        vy[i] = nvy
+    }
+    n.to_u32()
+}
+
+/// Keep-alive anchor for the export set.
+@export("ink_root")
+pub fn root(flag: u32) -> u32 {
+    flag
+}
+
+test "particles stay inside the domain" {
+    let px: Vec<f32> = [0.1, 1.7, 0.99]
+    let py: Vec<f32> = [0.5, 0.01, 0.99]
+    let vx: Vec<f32> = [3.0, -3.0, 0.0]
+    let vy: Vec<f32> = [0.0, -3.0, 3.0]
+    for k in 0..200 {
+        let _ = ink_step(mut px, mut py, mut vx, mut vy, k.to_f32() * 0.016, 0.016, 1.78, 0.5, 0.5, 0.3, -0.2, 2.0)
+    }
+    for i in 0..3 {
+        assert px[i] >= 0.0 && px[i] < 1.78
+        assert py[i] >= 0.0 && py[i] < 1.0
+    }
+}
+
+test "psin matches sin at quarter turns" {
+    assert psin(0.25) == 1.0
+    assert psin(-0.25) == -1.0
+    assert psin(0.0) == 0.0
+}
