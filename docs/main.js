@@ -5,7 +5,10 @@ import { jsStep } from "./sim_js.js";
 const params = new URLSearchParams(location.search);
 const DEMO = params.has("demo");
 const RECORD = params.has("record");
-const COUNTS = [1_000_000, 2_000_000, 4_000_000, 8_000_000];
+const COUNTS = [1_000_000, 2_000_000, 4_000_000, 8_000_000];   // keys 1–4
+const LADDER = [250_000, 500_000, 1_000_000, 2_000_000, 4_000_000, 8_000_000];
+// Phones and tablets: fewer particles, fewer pixels. Everything else adapts at runtime.
+const MOBILE = params.has("mobile") || matchMedia("(pointer: coarse)").matches || Math.min(screen.width, screen.height) < 600;
 const BLOOD_RED = "#dc1f3a";
 const JS_YELLOW = "#f2d73b";
 const GAIN = +(params.get("gain") || 1);
@@ -50,7 +53,8 @@ function setCount(n) {
   if (!state.base) fail("Out of memory for " + n.toLocaleString() + " particles");
   views();
   state.simMs = { blood: [], js: [] };
-  bloom(state.aspect / 2, 0.5, 150);
+  bloom(state.aspect / 2, 0.5, MOBILE ? 90 : 150);
+  governor.reset();
   allocGpu();
 }
 
@@ -116,7 +120,7 @@ function program(vs, fs) {
 const particleProg = program(`#version 300 es
 layout(location=0) in float ax; layout(location=1) in float ay;
 layout(location=2) in float avx; layout(location=3) in float avy;
-uniform float aspect, intensity, psize;
+uniform float aspect, intensity, psize, portrait;
 out vec3 col;
 vec3 ink(float s) {               // slow: deep crimson → blood red → ember → white-hot
   vec3 c = mix(vec3(0.20,0.008,0.03), vec3(0.86,0.12,0.23), smoothstep(0.0, 0.35, s));
@@ -126,7 +130,9 @@ vec3 ink(float s) {               // slow: deep crimson → blood red → ember 
 void main() {
   float s = length(vec2(avx, avy));
   col = ink(s) * intensity * (0.55 + 0.45 * smoothstep(0.0, 1.5, s));
-  gl_Position = vec4(ax / aspect * 2.0 - 1.0, 1.0 - ay * 2.0, 0.0, 1.0);
+  // the simulation is always landscape; on a portrait screen it's drawn rotated 90°
+  vec2 sp = portrait > 0.5 ? vec2(1.0 - ay, ax / aspect) : vec2(ax / aspect, ay);
+  gl_Position = vec4(sp.x * 2.0 - 1.0, 1.0 - sp.y * 2.0, 0.0, 1.0);
   gl_PointSize = psize;
 }`, `#version 300 es
 precision mediump float;
@@ -209,6 +215,7 @@ function render() {
   const psize = accH > 1300 ? 2 : 1;
   const pixelsPerParticle = (accW * accH) / (psize * psize) / n;
   gl.uniform1f(gl.getUniformLocation(particleProg, "aspect"), state.aspect);
+  gl.uniform1f(gl.getUniformLocation(particleProg, "portrait"), state.portrait ? 1 : 0);
   gl.uniform1f(gl.getUniformLocation(particleProg, "intensity"), GAIN * 0.034 * Math.pow(pixelsPerParticle, 0.85));
   gl.uniform1f(gl.getUniformLocation(particleProg, "psize"), psize);
   gl.blendFunc(gl.ONE, gl.ONE);
@@ -234,12 +241,14 @@ let cssW = 0, cssH = 0, hudScale = 1;
 function resize() {
   if (RECORD) { cssW = 1280; cssH = 720; }       // fixed 1080p recording, HUD laid out at 720p
   else { cssW = innerWidth; cssH = innerHeight; }
-  const dpr = RECORD ? 1.5 : Math.min(devicePixelRatio || 1, 2);
+  const dpr = RECORD ? 1.5 : Math.min(devicePixelRatio || 1, MOBILE ? 1.5 : 2);
   const w = Math.round(cssW * dpr), h = Math.round(cssH * dpr);
   glCanvas.width = w; glCanvas.height = h;
   hudCanvas.width = w; hudCanvas.height = h;
   hudScale = dpr;
-  state.aspect = cssW / cssH;
+  // Simulate in landscape so a tall phone screen gets the same density and structure.
+  state.portrait = cssH > cssW;
+  state.aspect = state.portrait ? cssH / cssW : cssW / cssH;
   allocTargets(w, h);
 }
 addEventListener("resize", () => { if (!RECORD) resize(); });
@@ -247,7 +256,8 @@ addEventListener("resize", () => { if (!RECORD) resize(); });
 // ───────────────────────── input ─────────────────────────
 function toDomain(e) {
   const r = glCanvas.getBoundingClientRect();
-  return [(e.clientX - r.left) / r.width * state.aspect, (e.clientY - r.top) / r.height];
+  const sx = (e.clientX - r.left) / r.width, sy = (e.clientY - r.top) / r.height;
+  return state.portrait ? [sy * state.aspect, 1 - sx] : [sx * state.aspect, sy];
 }
 function pointerAt(x, y, now) {
   const m = state.mouse;
@@ -264,24 +274,44 @@ function release() { if (state.mouse.down) { state.mouse.down = false; state.bla
 
 if (!DEMO) {
   glCanvas.addEventListener("pointermove", (e) => { const [x, y] = toDomain(e); pointerAt(x, y, performance.now()); state.interacted = true; });
-  glCanvas.addEventListener("pointerdown", (e) => { glCanvas.setPointerCapture(e.pointerId); const [x, y] = toDomain(e); pointerAt(x, y, performance.now()); press(); });
+  glCanvas.addEventListener("pointerdown", (e) => {
+    if (onPill(e)) return;
+    glCanvas.setPointerCapture(e.pointerId); const [x, y] = toDomain(e); pointerAt(x, y, performance.now()); press();
+  });
   addEventListener("pointerup", release);
   addEventListener("pointercancel", release);
   addEventListener("keydown", (e) => {
     audio.start();
     if (e.code === "Space") { e.preventDefault(); toggleEngine(); }
-    else if (/^Digit[1-4]$/.test(e.code)) setCount(COUNTS[+e.code.slice(5) - 1]);
+    else if (/^Digit[1-4]$/.test(e.code)) { governor.manual = true; setCount(COUNTS[+e.code.slice(5) - 1]); }
     else if (e.code === "KeyM") { state.sound = !state.sound; audio.mute(!state.sound); }
     else if (e.code === "KeyR") bloom(state.mouse.seen ? state.mouse.x : state.aspect / 2, state.mouse.seen ? state.mouse.y : 0.5);
   });
   hudCanvas.style.pointerEvents = "none";
   // the engine pill is clickable
-  glCanvas.addEventListener("click", (e) => {
-    const r = glCanvas.getBoundingClientRect();
-    const x = e.clientX - r.left, y = e.clientY - r.top;
-    if (pillRect && x >= pillRect.x && x <= pillRect.x + pillRect.w && y >= pillRect.y && y <= pillRect.y + pillRect.h) toggleEngine();
-  });
+  glCanvas.addEventListener("click", (e) => { if (onPill(e)) { audio.start(); toggleEngine(); } });
 }
+
+function onPill(e) {
+  const r = glCanvas.getBoundingClientRect();
+  const x = e.clientX - r.left, y = e.clientY - r.top, p = pillRect;
+  return !!p && x >= p.x - 8 && x <= p.x + p.w + 8 && y >= p.y - 8 && y <= p.y + p.h + 8;
+}
+
+// If Blood can't hold ~50 fps on this device, drop to the next smaller particle count.
+// Never while JavaScript runs (its slowdown is the point), and never in the scripted demo.
+const governor = {
+  frames: [], manual: params.has("n"), skip: 0,
+  reset() { this.frames = []; this.skip = 45; },
+  tick(dt) {
+    if (this.manual || DEMO || state.engine !== "blood") { this.frames = []; return; }
+    if (this.skip > 0) { this.skip--; return; }
+    this.frames.push(dt); if (this.frames.length < 60) return;
+    const med = median(this.frames); this.frames = [];
+    const i = LADDER.indexOf(state.n);
+    if (med > 1 / 48 && i > 0) setCount(LADDER[i - 1]);
+  },
+};
 
 function toggleEngine() {
   state.engine = state.engine === "blood" ? "js" : "blood";
@@ -405,7 +435,7 @@ function drawHud(c, scale, W_, H_) {
   c.fillText(" → WebAssembly", pad + subW + bw, pad + (narrow ? 60 : 72));
 
   // top-right: engine switch + timings
-  const cw = narrow ? 190 : 236, cx = W_ - pad - cw, cy = pad - 4;
+  const cw = narrow ? Math.min(236, W_ - 2 * pad) : 236, cx = narrow ? pad : W_ - pad - cw, cy = narrow ? pad + 76 : pad - 4;
   const ph = 34;
   roundRect(c, cx, cy, cw, ph, 17); c.fillStyle = "rgba(255,255,255,0.07)"; c.fill();
   c.strokeStyle = "rgba(255,255,255,0.12)"; c.lineWidth = 1; c.stroke();
@@ -459,7 +489,7 @@ function drawHud(c, scale, W_, H_) {
   if (showHint > 0.01) {
     c.globalAlpha = showHint;
     c.font = `500 ${narrow ? 12 : 13}px ${SANS}`; c.fillStyle = "rgba(243,217,220,0.7)"; c.textAlign = "center";
-    const line = narrow ? "drag to stir · hold, then let go" : "drag to stir  ·  hold to gather, let go to burst  ·  space: Blood ⇄ JS  ·  1–4: particle count  ·  M: sound";
+    const line = narrow ? "drag to stir · hold, let go · tap Blood/JS to switch" : "drag to stir  ·  hold to gather, let go to burst  ·  space: Blood ⇄ JS  ·  1–4: particle count  ·  M: sound";
     c.fillText(line, W_ / 2, H_ - pad);
     c.textAlign = "left"; c.globalAlpha = 1;
   }
@@ -473,11 +503,11 @@ function drawHud(c, scale, W_, H_) {
       c.globalAlpha = a; c.textAlign = "center";
       c.font = `750 ${narrow ? 34 : 52}px ${SANS}`; c.fillStyle = state.toast.color;
       c.shadowColor = "rgba(0,0,0,0.7)"; c.shadowBlur = 24;
-      c.fillText(state.toast.text, W_ / 2, H_ * 0.2 + 20);
+      c.fillText(state.toast.text, W_ / 2, (narrow ? H_ * 0.45 : H_ * 0.2) + 20);
       c.font = `550 ${narrow ? 15 : 20}px ${SANS}`; c.fillStyle = "#f7e9ea";
       // the ratio is live, the same number the badge shows
       const sub = state.toast.sub ?? `${(median(state.simMs.js) / median(state.simMs.blood)).toFixed(1)}× faster than JavaScript`;
-      c.fillText(sub, W_ / 2, H_ * 0.2 + (narrow ? 50 : 56));
+      c.fillText(sub, W_ / 2, (narrow ? H_ * 0.45 : H_ * 0.2) + (narrow ? 50 : 56));
       c.shadowBlur = 0; c.textAlign = "left"; c.globalAlpha = 1;
     }
   }
@@ -503,7 +533,8 @@ function drawHud(c, scale, W_, H_) {
 
   // demo cursor
   if (DEMO && state.mouse.seen && demoSec < END_CARD) {
-    const mx = state.mouse.x / state.aspect * W_, my = state.mouse.y * H_;
+    const u = state.mouse.x / state.aspect, v = state.mouse.y;
+    const mx = (state.portrait ? 1 - v : u) * W_, my = (state.portrait ? u : v) * H_;
     const r = state.mouse.down ? 9 : 13;
     c.beginPath(); c.arc(mx, my, r, 0, Math.PI * 2);
     c.strokeStyle = "rgba(255,240,240,0.85)"; c.lineWidth = 2; c.stroke();
@@ -569,7 +600,7 @@ function startRecording() {
 
 // ───────────────────────── main loop ─────────────────────────
 resize();
-const startN = COUNTS[Math.max(0, Math.min(3, (+params.get("n") || 2) - 1))];
+const startN = params.has("n") ? COUNTS[Math.max(0, Math.min(3, (+params.get("n") || 2) - 1))] : (MOBILE ? 500_000 : 2_000_000);
 setCount(startN);
 if (params.get("engine") === "js") state.engine = "js";
 
@@ -605,14 +636,17 @@ function frame(now) {
   }
   // mouse velocity decays when the pointer rests
   const m = state.mouse;
-  if (now - m.lastMove > 50) { m.vx *= 0.85; m.vy *= 0.85; }
-  if (m.down) state.blast = Math.max(-14, state.blast - 40 * (1 / 60)); else state.blast *= 0.9;
+  if (now - m.lastMove > 50) { const d = Math.pow(0.85, Math.min(1, dtReal * 60)); m.vx *= d; m.vy *= d; }
+  const step = DEMO ? 1 / 60 : Math.min(1 / 60, Math.max(1 / 240, dtReal));
+  const k = step * 60;
+  if (m.down) state.blast = Math.max(-14, state.blast - 40 * step); else state.blast *= Math.pow(0.9, k);
   if (m.down && !gatherStart) gatherStart = now; if (!m.down) gatherStart = 0;
 
   // fixed physics step per frame: when an engine can't keep up, the storm visibly slows
-  stepSim(1 / 60);
-  state.t += 1 / 60;
+  stepSim(step);
+  state.t += step;
   state.frame++;
+  governor.tick(dtReal);
   render();
 
   if (state.interacted) state.hintAlpha = Math.max(0, state.hintAlpha - 0.004);
