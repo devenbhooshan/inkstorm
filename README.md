@@ -1,6 +1,6 @@
 # Ink Storm
 
-**[▶ Play it](https://devenbhooshan.github.io/inkstorm/)**
+**[▶ Play it](https://devenbhooshan.in/inkstorm/)**
 
 Stir millions of particles of ink with your cursor. The physics is written in
 [Blood](https://blood-lang.org), compiled to a 5.6 KB WebAssembly module with zero imports.
