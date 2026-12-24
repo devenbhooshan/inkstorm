@@ -45,7 +45,7 @@ function views() {
   state.all = new Float32Array(buf, b, 4 * n);
 }
 
-function setCount(n) {
+function setCount(n, budget = 1.2e8) {
   if (state.base) W.blood_free(state.base, state.bytes);
   state.n = n;
   state.bytes = 16 * n;
@@ -53,7 +53,9 @@ function setCount(n) {
   if (!state.base) fail("Out of memory for " + n.toLocaleString() + " particles");
   views();
   state.simMs = { blood: [], js: [] };
-  bloom(state.aspect / 2, 0.5, MOBILE ? 90 : 150);
+  // warm-up so the veins already exist: a budget of particle-steps, so big counts don't freeze
+  const steps = Math.round(Math.min(150, budget / n / (MOBILE ? 4 : 1)));
+  bloom(state.aspect / 2, 0.5, Math.max(20, steps));
   governor.reset();
   allocGpu();
 }
@@ -276,7 +278,7 @@ function release() { if (state.mouse.down) { state.mouse.down = false; state.bla
 if (!DEMO) {
   glCanvas.addEventListener("pointermove", (e) => { const [x, y] = toDomain(e); pointerAt(x, y, performance.now()); state.interacted = true; });
   glCanvas.addEventListener("pointerdown", (e) => {
-    if (onPill(e)) return;
+    if (onPill(e) || onCount(e)) return;
     glCanvas.setPointerCapture(e.pointerId); const [x, y] = toDomain(e); pointerAt(x, y, performance.now()); press();
   });
   addEventListener("pointerup", release);
@@ -290,13 +292,26 @@ if (!DEMO) {
   });
   hudCanvas.style.pointerEvents = "none";
   // the engine pill is clickable
-  glCanvas.addEventListener("click", (e) => { if (onPill(e)) { audio.start(); toggleEngine(); } });
+  glCanvas.addEventListener("click", (e) => {
+    if (onPill(e)) { audio.start(); toggleEngine(); }
+    else if (onCount(e)) { audio.start(); nextCount(); }
+  });
 }
 
-function onPill(e) {
+function hit(e, p) {
   const r = glCanvas.getBoundingClientRect();
-  const x = e.clientX - r.left, y = e.clientY - r.top, p = pillRect;
+  const x = e.clientX - r.left, y = e.clientY - r.top;
   return !!p && x >= p.x - 8 && x <= p.x + p.w + 8 && y >= p.y - 8 && y <= p.y + p.h + 8;
+}
+const onPill = (e) => hit(e, pillRect);
+const onCount = (e) => hit(e, countRect);
+
+// Cycle 500k → 1M → 2M → 4M (→ 8M on desktop) → back to the smallest.
+function nextCount() {
+  const ladder = LADDER.filter((n) => n >= 500_000 && n <= (MOBILE ? 4_000_000 : 8_000_000));
+  const i = ladder.indexOf(state.n);
+  governor.manual = true;
+  setCount(ladder[(i + 1) % ladder.length]);
 }
 
 // If Blood can't hold ~50 fps on this device, drop to the next smaller particle count.
@@ -401,7 +416,7 @@ function inkEnergy() {
 
 // ───────────────────────── HUD ─────────────────────────
 const hud = hudCanvas.getContext("2d");
-let pillRect = null;
+let pillRect = null, countRect = null;
 const SANS = `-apple-system, "SF Pro Display", "Inter", "Segoe UI", system-ui, sans-serif`;
 const MONO = `ui-monospace, "SF Mono", "JetBrains Mono", Menlo, monospace`;
 
@@ -423,7 +438,13 @@ function drawHud(c, scale, W_, H_) {
   c.letterSpacing = "0px";
   c.fillStyle = "#f7e9ea";
   c.font = `650 ${narrow ? 24 : 32}px ${SANS}`;
-  c.fillText(state.n.toLocaleString("en-US"), pad, pad + (narrow ? 40 : 48));
+  const countText = state.n.toLocaleString("en-US");
+  c.fillText(countText, pad, pad + (narrow ? 40 : 48));
+  // the count is a button: tap or click to cycle through particle counts
+  const countW = c.measureText(countText).width;
+  c.font = `500 ${narrow ? 11 : 12}px ${SANS}`; c.fillStyle = "rgba(243,217,220,0.45)";
+  c.fillText(narrow ? "tap to change" : "click to change", pad + countW + 10, pad + (narrow ? 40 : 48));
+  countRect = { x: pad - 6, y: pad + 12, w: countW + 110, h: narrow ? 36 : 44 };
   c.fillStyle = "rgba(243,217,220,0.6)";
   c.font = `500 ${narrow ? 12 : 14}px ${SANS}`;
   const sub = "particles · simulated in ";
@@ -601,8 +622,8 @@ function startRecording() {
 
 // ───────────────────────── main loop ─────────────────────────
 resize();
-const startN = params.has("n") ? COUNTS[Math.max(0, Math.min(3, (+params.get("n") || 2) - 1))] : (MOBILE ? 500_000 : 2_000_000);
-setCount(startN);
+const startN = params.has("n") ? COUNTS[Math.max(0, Math.min(3, (+params.get("n") || 2) - 1))] : (MOBILE ? 500_000 : 4_000_000);
+setCount(startN, 6e8);   // first load: a longer warm-up is fine
 if (params.get("engine") === "js") state.engine = "js";
 
 let demoT0 = 0, demoDone = false, demoReady = !DEMO, fastFrames = 0;

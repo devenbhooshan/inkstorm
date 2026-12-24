@@ -20,7 +20,9 @@ both produce the same particles.
 
 ## Controls
 
-drag: stir · hold: gather · release: burst · Space: Blood ⇄ JS · 1–4: 1M/2M/4M/8M particles · M: sound · R: burst at cursor
+drag: stir · hold: gather · release: burst · Space or tap the switch: Blood ⇄ JS · click the count (or 1–4): change particle count · M: sound · R: burst at cursor
+
+Desktop starts at 4M particles and phones at 500k; if Blood can't hold ~50 fps, it steps down automatically.
 
 ## Layout
 
