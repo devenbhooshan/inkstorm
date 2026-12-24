@@ -101,7 +101,8 @@ const median = (a) => { if (!a.length) return NaN; const s = [...a].sort((x, y) 
 // ───────────────────────── WebGL2 ─────────────────────────
 const gl = glCanvas.getContext("webgl2", { antialias: false, alpha: false, premultipliedAlpha: false, preserveDrawingBuffer: false })
   || fail("Ink Storm needs WebGL2.");
-gl.getExtension("EXT_color_buffer_float") || fail("Ink Storm needs float render targets (EXT_color_buffer_float).");
+// Float targets give clean trails; devices without them fall back to 8-bit (slight ghosting).
+const FLOAT_RT = !params.has("rgba8") && !!gl.getExtension("EXT_color_buffer_float");
 gl.getExtension("EXT_float_blend");
 
 function shader(type, src) {
@@ -187,7 +188,7 @@ function allocTargets(w, h) {
   accTex = gl.createTexture();
   gl.bindTexture(gl.TEXTURE_2D, accTex);
   const levels = 1 + Math.floor(Math.log2(Math.max(w, h)));
-  gl.texStorage2D(gl.TEXTURE_2D, levels, gl.RGBA16F, w, h);
+  gl.texStorage2D(gl.TEXTURE_2D, levels, FLOAT_RT ? gl.RGBA16F : gl.RGBA8, w, h);
   gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR);
   gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
   gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
@@ -206,7 +207,7 @@ function render() {
   gl.enable(gl.BLEND);
   // trails: fade what's there a little
   gl.useProgram(fadeProg);
-  gl.uniform1f(gl.getUniformLocation(fadeProg, "keep"), 0.86);
+  gl.uniform1f(gl.getUniformLocation(fadeProg, "keep"), FLOAT_RT ? 0.86 : 0.8);
   gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
   gl.bindVertexArray(quadVao); gl.drawArrays(gl.TRIANGLES, 0, 3);
   // particles: additive ink

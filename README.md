@@ -11,8 +11,8 @@ watch the frame rate drop.
 
 | Physics per frame (Chrome 159, Apple Silicon) | 2M particles | 4M particles |
 |---|---|---|
-| Blood → wasm | 5.1 ms | ~10 ms |
-| JavaScript   | 21.0 ms | ~41 ms |
+| Blood → wasm | 5.1 ms | 10.1 ms |
+| JavaScript   | 20.3 ms | 40.4 ms |
 
 Both engines run the identical algorithm (the same cheap sine approximation, no `Math.sin`)
 on the same `Float32Array`s. `bench/bench.mjs` reproduces the numbers in Node and checks that
@@ -37,4 +37,5 @@ python3 serve.py 8787       # then open http://127.0.0.1:8787
 node bench/bench.mjs 2000000
 ```
 
-Built with Blood v0.0.21 (pre-alpha).
+Built with Blood v0.0.21 (pre-alpha). `inkstorm.wasm` includes parts of Blood's standard
+library, © 2026 Anomaly, [MIT License](https://github.com/anomalyco/blood/blob/main/LICENSE).
